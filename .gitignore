@@ -1,0 +1,19 @@
+# Python & 虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 运行产物、日志与下载目录
+logs/
+downloads/
+*.zip
+.DS_Store
+
+# 敏感凭证与本地临时缓存/求解器脚本
+config/cookies.txt
+config/*.js
+!config/cookies.txt.example

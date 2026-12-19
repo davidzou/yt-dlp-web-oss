@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>yt-dlp Web 下载器</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-alt: #162032;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 24px 16px 48px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { border-color: rgba(34, 197, 94, 0.4); color: #86efac; }
+    .badge.warn { border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 20px;
+    }
+    .card-title {
+      margin: 0 0 14px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    textarea, input[type="text"], select {
+      width: 100%;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 10px 12px;
+      font-size: 13px;
+      outline: none;
+    }
+    textarea:focus, input[type="text"]:focus, select:focus {
+      border-color: var(--primary);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    details.advanced-box {
+      margin-top: 12px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    details.advanced-box > summary {
+      cursor: pointer;
+      font-size: 13px;
+      color: #cbd5e1;
+      font-weight: 500;
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.advanced-box > summary::-webkit-details-marker {
+      display: none;
+    }
+    details.advanced-box[open] > summary {
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px dashed var(--border);
+    }
+    .advanced-hint {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .completed-meta {
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid rgba(34, 197, 94, 0.3);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .completed-url {
+      color: #86efac;
+      word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .copy-btn {
+      padding: 2px 9px;
+      font-size: 11px;
+      border-radius: 6px;
+      background: rgba(59, 130, 246, 0.2);
+      border: 1px solid rgba(59, 130, 246, 0.45);
+      color: #bfdbfe;
+    }
+    .copy-btn:hover {
+      background: rgba(59, 130, 246, 0.35);
+    }
+    details.log-details {
+      margin-top: 6px;
+    }
+    details.log-details > summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 2px;
+      user-select: none;
+    }
+    details.log-details > summary::-webkit-details-marker {
+      display: none;
+    }
+    details.log-details[open] > .log-box {
+      margin-top: 6px;
+    }
+    .checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-top: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .checks label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      cursor: pointer;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--primary);
+      color: #fff;
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    button.secondary:hover { border-color: #64748b; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    button.retry-btn {
+      padding: 3px 10px;
+      font-size: 12px;
+      border-radius: 999px;
+      background: rgba(239, 68, 68, 0.22);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+    }
+    button.retry-btn:hover {
+      background: rgba(239, 68, 68, 0.36);
+    }
+    .task-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .formats-box {
+      margin-top: 14px;
+      max-height: 240px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: none;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      padding: 7px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: var(--panel-alt);
+      color: var(--muted);
+    }
+    tr.fmt-row { cursor: pointer; }
+    tr.fmt-row:hover { background: rgba(59, 130, 246, 0.14); }
+    .task-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .task-item {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .task-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .task-title {
+      font-size: 14px;
+      font-weight: 600;
+      word-break: break-all;
+    }
+    .status-pill {
+      font-size: 12px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-weight: 500;
+    }
+    .st-queued { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+    .st-running { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+    .st-completed { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .st-failed { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .progress-bar {
+      height: 6px;
+      background: #0f172a;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--primary);
+      transition: width 0.25s ease;
+    }
+    .task-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      word-break: break-all;
+    }
+    .log-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .log-box {
+      background: #0b1120;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 8px 10px;
+      max-height: 190px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .log-line {
+      padding: 2px 0;
+      border-bottom: 1px dashed rgba(51, 65, 85, 0.45);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-line:first-child {
+      color: #e2e8f0;
+      font-weight: 500;
+    }
+    .log-line.err { color: #fca5a5; }
+    .log-line.warn { color: #fcd34d; }
+    .log-idx {
+      color: #64748b;
+      margin-right: 6px;
+      user-select: none;
+    }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      padding: 24px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>yt-dlp Web 下载服务</h1>
+      <div class="badges" id="envBadges">
+        <span class="badge">正在检测环境...</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2 class="card-title">新建下载任务</h2>
+      <div>
+        <label for="urlsInput">视频链接（支持多行批量提交）</label>
+        <textarea id="urlsInput" rows="3" placeholder="https://www.youtube.com/watch?v=..."></textarea>
+      </div>
+
+      <div class="grid">
+        <div>
+          <label for="qualitySelect">画质预设</label>
+          <select id="qualitySelect">
+            <option value="best">最佳画质 (bv*+ba/b)</option>
+            <option value="1080p">1080p 最高</option>
+            <option value="720p">720p 最高</option>
+            <option value="480p">480p 最高</option>
+            <option value="audio">仅音频 (ba/b)</option>
+          </select>
+        </div>
+        <div>
+          <label for="containerSelect">封装格式</label>
+          <select id="containerSelect">
+            <option value="mp4">MP4</option>
+            <option value="mkv">MKV</option>
+            <option value="webm">WEBM</option>
+            <option value="m4a">M4A（音频）</option>
+            <option value="mp3">MP3（音频）</option>
+            <option value="">保持默认</option>
+          </select>
+        </div>
+        <div>
+          <label for="browserCookieInput">浏览器 Cookie（可选）</label>
+          <input type="text" id="browserCookieInput" placeholder="留空走默认配置，或填 chrome" />
+        </div>
+      </div>
+
+      <details class="advanced-box" id="advancedOptions">
+        <summary>
+          <span>高级选项</span>
+          <span class="advanced-hint">Format ID / 保存子目录 / 代理地址</span>
+        </summary>
+        <div class="grid" style="margin-top: 0;">
+          <div>
+            <label for="formatIdInput">指定 Format ID（可选，优先于画质预设）</label>
+            <input type="text" id="formatIdInput" placeholder="例如 397+251-1 或 137+140" />
+          </div>
+          <div>
+            <label for="subDirInput">保存子目录（可选）</label>
+            <input type="text" id="subDirInput" placeholder="例如 movies" />
+          </div>
+          <div>
+            <label for="proxyInput">代理地址（可选）</label>
+            <input type="text" id="proxyInput" placeholder="例如 http://127.0.0.1:7890" />
+          </div>
+        </div>
+      </details>
+
+      <div class="checks">
+        <label><input type="checkbox" id="subtitlesChk" /> 下载字幕</label>
+        <label><input type="checkbox" id="metadataChk" checked /> 嵌入元数据</label>
+        <label><input type="checkbox" id="thumbnailChk" /> 嵌入封面</label>
+        <label><input type="checkbox" id="playlistChk" /> 允许播放列表</label>
+      </div>
+
+      <div class="actions">
+        <button id="submitBtn" onclick="submitDownload()">开始下载</button>
+        <button class="secondary" id="formatsBtn" onclick="fetchFormats()">解析可用格式（首条链接）</button>
+      </div>
+
+      <div class="formats-box" id="formatsBox">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>扩展名</th>
+              <th>分辨率</th>
+              <th>FPS</th>
+              <th>视频编码</th>
+              <th>音频编码</th>
+              <th>大小</th>
+            </tr>
+          </thead>
+          <tbody id="formatsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>下载队列（日志倒置：最新在最上）</span>
+        <span style="font-size: 12px; color: var(--muted);" id="pollHint">自动刷新中</span>
+      </div>
+      <div class="task-list" id="taskList">
+        <div class="empty">暂无下载任务</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatSize(bytes) {
+      if (!bytes || isNaN(bytes)) return "-";
+      const units = ["B", "KB", "MB", "GB"];
+      let idx = 0;
+      let val = Number(bytes);
+      while (val >= 1024 && idx < units.length - 1) {
+        val /= 1024;
+        idx++;
+      }
+      return val.toFixed(1) + " " + units[idx];
+    }
+
+    async function loadInfo() {
+      try {
+        const res = await fetch("/api/info");
+        const data = await res.json();
+        const badges = [];
+        badges.push(`<span class="badge ok">yt-dlp ${escapeHtml(data.yt_dlp_version)}</span>`);
+        badges.push(
+          data.node_path
+            ? `<span class="badge ok">Node: 已就绪</span>`
+            : `<span class="badge warn">Node: 未检测到</span>`
+        );
+        badges.push(
+          data.ffmpeg_path
+            ? `<span class="badge ok">FFmpeg: 已就绪</span>`
+            : `<span class="badge warn">FFmpeg: 未检测到</span>`
+        );
+        if (data.cookies_from_browser) {
+          badges.push(`<span class="badge ok">Cookie: ${escapeHtml(data.cookies_from_browser)}</span>`);
+        } else if (data.cookies_configured) {
+          badges.push(`<span class="badge ok">Cookie: cookies.txt</span>`);
+        } else {
+          badges.push(`<span class="badge warn">Cookie: 未配置</span>`);
+        }
+        document.getElementById("envBadges").innerHTML = badges.join("");
+      } catch (e) {
+        document.getElementById("envBadges").innerHTML = `<span class="badge warn">环境状态获取失败</span>`;
+      }
+    }
+
+    async function fetchFormats() {
+      const urls = document.getElementById("urlsInput").value.trim();
+      if (!urls) {
+        alert("请先输入视频链接");
+        return;
+      }
+      const btn = document.getElementById("formatsBtn");
+      btn.disabled = true;
+      btn.textContent = "解析中...";
+      try {
+        const payload = { urls };
+        const browser = document.getElementById("browserCookieInput").value.trim();
+        if (browser) payload.cookies_from_browser = browser;
+
+        const res = await fetch("/api/formats", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "解析失败");
+
+        const tbody = document.getElementById("formatsBody");
+        tbody.innerHTML = (data.formats || []).map(f => `
+          <tr class="fmt-row" onclick="selectFormat('${escapeHtml(f.format_id)}')">
+            <td><strong>${escapeHtml(f.format_id)}</strong></td>
+            <td>${escapeHtml(f.ext)}</td>
+            <td>${escapeHtml(f.resolution || "-")}</td>
+            <td>${escapeHtml(f.fps || "-")}</td>
+            <td>${escapeHtml(f.vcodec || "-")}</td>
+            <td>${escapeHtml(f.acodec || "-")}</td>
+            <td>${formatSize(f.filesize)}</td>
+          </tr>
+        `).join("");
+        document.getElementById("formatsBox").style.display = "block";
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "解析可用格式（首条链接）";
+      }
+    }
+
+    function selectFormat(id) {
+      const input = document.getElementById("formatIdInput");
+      const cur = input.value.trim();
+      if (!cur) {
+        input.value = id;
+      } else if (!cur.split("+").includes(id)) {
+        input.value = cur + "+" + id;
+      }
+    }
+
+    async function submitDownload() {
+      const urls = document.getElementById("urlsInput").value.trim();
+      if (!urls) {
+        alert("请输入至少一个视频链接");
+        return;
+      }
+      const btn = document.getElementById("submitBtn");
+      btn.disabled = true;
+      try {
+        const payload = {
+          urls,
+          quality: document.getElementById("qualitySelect").value,
+          format_id: document.getElementById("formatIdInput").value.trim() || null,
+          container: document.getElementById("containerSelect").value || null,
+          sub_dir: document.getElementById("subDirInput").value.trim() || null,
+          proxy: document.getElementById("proxyInput").value.trim() || null,
+          cookies_from_browser: document.getElementById("browserCookieInput").value.trim() || null,
+          subtitles: document.getElementById("subtitlesChk").checked,
+          embed_metadata: document.getElementById("metadataChk").checked,
+          embed_thumbnail: document.getElementById("thumbnailChk").checked,
+          playlist: document.getElementById("playlistChk").checked
+        };
+        const res = await fetch("/api/downloads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "提交失败");
+        await refreshTasks();
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function retryTask(taskId, btn) {
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "重试中...";
+      }
+      try {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {
+          method: "POST"
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "重试失败");
+        await refreshTasks();
+      } catch (err) {
+        alert(err.message);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "重试";
+        }
+      }
+    }
+
+    function renderReversedLogs(logs) {
+      const list = Array.isArray(logs) ? logs : [];
+      if (!list.length) return `<div class="log-line">等待输出...</div>`;
+      const total = list.length;
+      const items = [];
+      for (let i = total - 1; i >= 0; i--) {
+        const line = String(list[i] ?? "");
+        let cls = "log-line";
+        if (line.startsWith("ERROR:") || line.includes("任务失败")) cls += " err";
+        else if (line.startsWith("WARNING:") || line.startsWith("警告:")) cls += " warn";
+        items.push(`<div class="${cls}"><span class="log-idx">#${i + 1}</span>${escapeHtml(line)}</div>`);
+      }
+      return items.join("");
+    }
+
+    const expandedLogTasks = new Set();
+
+    function copyText(text, btn) {
+      if (!text) return;
+      const done = () => {
+        if (!btn) return;
+        const orig = btn.textContent;
+        btn.textContent = "已复制";
+        setTimeout(() => { btn.textContent = orig; }, 1200);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => {
+          fallbackCopy(text);
+          done();
+        });
+      } else {
+        fallbackCopy(text);
+        done();
+      }
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+
+    async function refreshTasks() {
+      try {
+        const res = await fetch("/api/tasks");
+        const data = await res.json();
+        const tasks = (data.tasks || []).slice().reverse();
+        const container = document.getElementById("taskList");
+
+        if (!tasks.length) {
+          container.innerHTML = `<div class="empty">暂无下载任务</div>`;
+          return;
+        }
+
+        // 记录刷新前每个日志框的滚动位置、高度以及折叠状态
+        const scrollSnapshot = {};
+        const openSnapshot = {};
+        container.querySelectorAll("details.log-details[data-task-id]").forEach(detailsEl => {
+          const tid = detailsEl.getAttribute("data-task-id");
+          openSnapshot[tid] = detailsEl.open;
+        });
+        container.querySelectorAll(".log-box[data-task-id]").forEach(el => {
+          const tid = el.getAttribute("data-task-id");
+          scrollSnapshot[tid] = {
+            scrollTop: el.scrollTop,
+            scrollHeight: el.scrollHeight
+          };
+        });
+
+        container.innerHTML = tasks.map(t => {
+          const status = t.status || "queued";
+          const statusMap = {
+            queued: ["排队中", "st-queued"],
+            running: ["下载中", "st-running"],
+            completed: ["已完成", "st-completed"],
+            failed: ["失败", "st-failed"]
+          };
+          const [label, pillCls] = statusMap[status] || [status, "st-queued"];
+          const pctNum = parseFloat(String(t.progress || "0").replace("%", "")) || 0;
+          const title = t.title || t.url;
+          const logs = t.logs || [];
+
+          return `
+            <div class="task-item">
+              <div class="task-head">
+                <div class="task-title">${escapeHtml(title)}</div>
+                <div class="task-head-right">
+                  ${status === "failed" ? `<button class="retry-btn" onclick="retryTask('${escapeHtml(t.id)}', this)">重试</button>` : ""}
+                  <span class="status-pill ${pillCls}">${escapeHtml(label)} · ${escapeHtml(t.progress || "0%")}</span>
+                </div>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width: ${Math.min(100, Math.max(0, pctNum))}%"></div>
+              </div>
+              <div class="task-meta">
+                ID: ${escapeHtml(t.id)} ｜ 规格: ${escapeHtml(t.quality || "best")} ｜ 输出: ${escapeHtml(t.filepath || t.output_dir || "-")}
+              </div>
+              ${status === "completed" ? `
+              <div class="completed-meta">
+                <div>
+                  <span style="color: var(--muted);">下载地址 / 源链接：</span>
+                  <span class="completed-url">${escapeHtml(t.url || "-")}</span>
+                </div>
+                <button type="button" class="copy-btn" onclick="copyText('${escapeHtml(t.url || "")}', this)">复制链接</button>
+              </div>
+              ` : ""}
+              ${(() => {
+                const isCompleted = status === "completed";
+                const prevOpen = openSnapshot[t.id];
+                const isOpen = prevOpen !== undefined ? prevOpen : (!isCompleted && expandedLogTasks.has(t.id) ? true : !isCompleted);
+                const summaryLabel = isCompleted
+                  ? `▶ 查看完成日志（共 ${logs.length} 条）`
+                  : `▼ 实时日志（共 ${logs.length} 条，最新置顶）`;
+                return `
+              <details class="log-details" data-task-id="${escapeHtml(t.id)}" ${isOpen ? "open" : ""} ontoggle="if (this.open) expandedLogTasks.add('${escapeHtml(t.id)}'); else expandedLogTasks.delete('${escapeHtml(t.id)}');">
+                <summary>
+                  <span>${summaryLabel}</span>
+                  <span>创建时间: ${escapeHtml(t.created_at || "-")}</span>
+                </summary>
+                <div class="log-box" data-task-id="${escapeHtml(t.id)}">${renderReversedLogs(logs)}</div>
+              </details>
+                `;
+              })()}
+            </div>
+          `;
+        }).join("");
+
+        // 恢复滚动位置：若用户停在顶部（scrollTop <= 4），保持在顶部看最新日志；若用户往下翻阅了历史日志，按新增高度补偿保持视口稳定
+        container.querySelectorAll(".log-box[data-task-id]").forEach(el => {
+          const tid = el.getAttribute("data-task-id");
+          const prev = scrollSnapshot[tid];
+          if (!prev) return;
+          if (prev.scrollTop <= 4) {
+            el.scrollTop = 0;
+          } else {
+            const delta = el.scrollHeight - prev.scrollHeight;
+            el.scrollTop = prev.scrollTop + Math.max(0, delta);
+          }
+        });
+      } catch (e) {
+        // 忽略单次轮询网络抖动
+      }
+    }
+
+    loadInfo();
+    refreshTasks();
+    setInterval(refreshTasks, 2000);
+  </script>
+</body>
+</html>
