@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 import os
 import re
 import shutil
@@ -23,9 +24,48 @@ STATIC_DIR = Path(os.getenv("YTDLP_STATIC_DIR", APP_DIR / "static")).resolve()
 CONFIG_DIR = Path(os.getenv("YTDLP_CONFIG_DIR", BASE_DIR / "config")).resolve()
 COOKIES_PATH = CONFIG_DIR / "cookies.txt"
 LOCAL_SOLVER_PATH = CONFIG_DIR / "yt.solver.lib.min.js"
-DOWNLOAD_DIR = Path(
+DEFAULT_DOWNLOAD_DIR = Path(
     os.getenv("DOWNLOAD_DIR") or os.getenv("YTDLP_DOWNLOAD_DIR") or (BASE_DIR / "downloads")
 ).resolve()
+SETTINGS_PATH = CONFIG_DIR / "settings.json"
+SETTINGS_LOCK = Lock()
+
+
+def _load_settings() -> Dict[str, Any]:
+    if SETTINGS_PATH.is_file():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_settings(data: Dict[str, Any]) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _get_custom_download_dir() -> Path | None:
+    with SETTINGS_LOCK:
+        raw = str(_load_settings().get("download_dir") or "").strip()
+    if not raw:
+        return None
+    expanded = Path(os.path.expanduser(raw))
+    if not expanded.is_absolute():
+        expanded = (BASE_DIR / expanded).resolve()
+    else:
+        expanded = expanded.resolve()
+    return expanded
+
+
+def get_download_dir() -> Path:
+    custom = _get_custom_download_dir()
+    return custom if custom is not None else DEFAULT_DOWNLOAD_DIR
+
+
+DOWNLOAD_DIR = DEFAULT_DOWNLOAD_DIR
 
 TASKS: Dict[str, Dict[str, Any]] = {}
 TASKS_LOCK = Lock()
@@ -66,6 +106,7 @@ class DownloadRequest(BaseModel):
     embed_metadata: bool = False
     embed_thumbnail: bool = False
     playlist: bool = False
+    download_dir: str | None = None
     proxy: str | None = None
     sub_langs: str | None = None
     rate_limit: str | None = None
@@ -247,9 +288,17 @@ def _build_format_selector(req_data: Dict[str, Any]) -> str:
     return quality
 
 
-def _resolve_target_dir(sub_dir: str | None) -> Path:
-    base = DOWNLOAD_DIR.resolve()
+def _resolve_target_dir(sub_dir: str | None, custom_download_dir: str | None = None) -> Path:
+    if isinstance(custom_download_dir, str) and custom_download_dir.strip():
+        expanded = Path(os.path.expanduser(custom_download_dir.strip()))
+        base = expanded.resolve() if expanded.is_absolute() else (BASE_DIR / expanded).resolve()
+    else:
+        base = get_download_dir().resolve()
+
     if isinstance(sub_dir, str) and sub_dir.strip():
+        sub_expanded = Path(os.path.expanduser(sub_dir.strip()))
+        if sub_expanded.is_absolute():
+            return sub_expanded.resolve()
         candidate = (base / sub_dir.strip().lstrip("/")).resolve()
         if base == candidate or base in candidate.parents:
             return candidate
@@ -338,7 +387,7 @@ def _run_download_task(task_id: str, req_data: Dict[str, Any]) -> None:
     _set_task(task_id, status="running", progress="0%")
     _append_log(task_id, "开始处理下载任务...")
 
-    target_dir = _resolve_target_dir(req_data.get("sub_dir"))
+    target_dir = _resolve_target_dir(req_data.get("sub_dir"), req_data.get("download_dir"))
     target_dir.mkdir(parents=True, exist_ok=True)
     _set_task(task_id, output_dir=str(target_dir))
 
@@ -461,7 +510,9 @@ def get_info() -> Dict[str, Any]:
         "status": "ok",
         "mode": "native",
         "base_dir": str(BASE_DIR),
-        "download_dir": str(DOWNLOAD_DIR),
+        "download_dir": str(get_download_dir()),
+        "default_download_dir": str(DEFAULT_DOWNLOAD_DIR),
+        "custom_download_dir": str(_get_custom_download_dir()) if _get_custom_download_dir() else None,
         "config_dir": str(CONFIG_DIR),
         "node_path": _detect_node_path(),
         "ffmpeg_path": _detect_ffmpeg_location(),
@@ -531,13 +582,14 @@ def create_download(req: DownloadRequest) -> Dict[str, Any]:
 
     for single_url in urls:
         task_id = uuid4().hex[:8]
-        target_dir_str = str(_resolve_target_dir(req.sub_dir))
+        target_dir_str = str(_resolve_target_dir(req.sub_dir, req.download_dir))
         req_data = {
             "url": single_url,
             "format_id": req.format_id,
             "format": req.format,
             "quality": req.quality,
             "container": req.container,
+            "download_dir": req.download_dir,
             "sub_dir": req.sub_dir,
             "subtitles": req.subtitles,
             "embed_metadata": req.embed_metadata,
@@ -600,6 +652,58 @@ def retry_task(task_id: str) -> Dict[str, Any]:
     worker = Thread(target=_run_download_task, args=(task_id, req_data), daemon=True)
     worker.start()
     return {"task": public, **public}
+
+
+class SettingsUpdateRequest(BaseModel):
+    download_dir: str | None = None
+
+
+@app.get("/api/settings")
+def get_settings() -> Dict[str, Any]:
+    custom = _get_custom_download_dir()
+    return {
+        "download_dir": str(get_download_dir()),
+        "default_download_dir": str(DEFAULT_DOWNLOAD_DIR),
+        "custom_download_dir": str(custom) if custom else None,
+        "settings_path": str(SETTINGS_PATH),
+    }
+
+
+@app.post("/api/settings")
+def update_settings(req: SettingsUpdateRequest) -> Dict[str, Any]:
+    raw = (req.download_dir or "").strip()
+    if not raw:
+        with SETTINGS_LOCK:
+            data = _load_settings()
+            data.pop("download_dir", None)
+            _save_settings(data)
+        target = DEFAULT_DOWNLOAD_DIR
+        target.mkdir(parents=True, exist_ok=True)
+        return {
+            "status": "ok",
+            "download_dir": str(target),
+            "default_download_dir": str(DEFAULT_DOWNLOAD_DIR),
+            "custom_download_dir": None,
+        }
+
+    expanded = Path(os.path.expanduser(raw))
+    target = expanded.resolve() if expanded.is_absolute() else (BASE_DIR / expanded).resolve()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无法创建或访问下载目录: {exc}") from exc
+
+    with SETTINGS_LOCK:
+        data = _load_settings()
+        data["download_dir"] = str(target)
+        _save_settings(data)
+
+    return {
+        "status": "ok",
+        "download_dir": str(target),
+        "default_download_dir": str(DEFAULT_DOWNLOAD_DIR),
+        "custom_download_dir": str(target),
+    }
 
 
 @app.get("/api/tasks")
