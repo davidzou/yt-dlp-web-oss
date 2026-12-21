@@ -3,9 +3,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from typing import Any, Dict, List
 from uuid import uuid4
 
@@ -29,6 +32,10 @@ DEFAULT_DOWNLOAD_DIR = Path(
 ).resolve()
 SETTINGS_PATH = CONFIG_DIR / "settings.json"
 SETTINGS_LOCK = Lock()
+
+
+class DownloadStopped(Exception):
+    """用于主动停止正在执行的 yt-dlp 下载任务。"""
 
 
 def _load_settings() -> Dict[str, Any]:
@@ -68,7 +75,39 @@ def get_download_dir() -> Path:
 DOWNLOAD_DIR = DEFAULT_DOWNLOAD_DIR
 
 TASKS: Dict[str, Dict[str, Any]] = {}
+TASK_CONTROLS: Dict[str, Dict[str, Event]] = {}
 TASKS_LOCK = Lock()
+
+
+def _create_task_control(task_id: str) -> Dict[str, Event]:
+    ctrl = {
+        "pause": Event(),   # set() 表示暂停中
+        "cancel": Event(),  # set() 表示已请求停止
+    }
+    with TASKS_LOCK:
+        TASK_CONTROLS[task_id] = ctrl
+    return ctrl
+
+
+def _get_task_control(task_id: str) -> Dict[str, Event] | None:
+    with TASKS_LOCK:
+        return TASK_CONTROLS.get(task_id)
+
+
+def _check_control(task_id: str, ctrl: Dict[str, Event]) -> None:
+    """在下载钩子/关键节点检查停止与暂停信号。"""
+    if ctrl["cancel"].is_set():
+        raise DownloadStopped("任务已被用户停止")
+
+    if ctrl["pause"].is_set():
+        _set_task(task_id, status="paused")
+        _append_log(task_id, "任务已暂停，等待继续...")
+        while ctrl["pause"].is_set():
+            if ctrl["cancel"].is_set():
+                raise DownloadStopped("任务在暂停期间被用户停止")
+            time.sleep(0.2)
+        _set_task(task_id, status="running")
+        _append_log(task_id, "任务已继续下载...")
 
 
 class ExtractRequest(BaseModel):
@@ -305,6 +344,42 @@ def _resolve_target_dir(sub_dir: str | None, custom_download_dir: str | None = N
     return base
 
 
+def _resolve_final_filepath(info: Dict[str, Any], fallback_filename: str, container: str) -> str:
+    """尽量解析合并/后处理后的真实输出文件路径。"""
+    candidates: List[Path] = []
+    req_dls = info.get("requested_downloads")
+    if isinstance(req_dls, list):
+        for item in req_dls:
+            if isinstance(item, dict) and item.get("filepath"):
+                candidates.append(Path(str(item["filepath"])))
+
+    base_path = Path(fallback_filename)
+    if container in {"mp4", "mkv", "webm", "mp3", "m4a", "flac", "wav"}:
+        candidates.append(base_path.with_suffix(f".{container}"))
+    candidates.append(base_path)
+
+    for c in candidates:
+        if c.is_file():
+            return str(c.resolve())
+
+    parent = base_path.parent
+    stem = base_path.stem
+    if parent.is_dir():
+        matches = sorted(
+            [p for p in parent.glob(f"{glob_escape(stem)}.*") if p.is_file() and not p.name.endswith(".part")],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if matches:
+            return str(matches[0].resolve())
+
+    return str(candidates[0].resolve()) if candidates else fallback_filename
+
+
+def glob_escape(s: str) -> str:
+    return re.sub(r"([*?[])", r"[\1]", s)
+
+
 def build_ydl_opts(extra_opts: Dict[str, Any] | None = None) -> Dict[str, Any]:
     disable_remote_ejs = os.getenv("DISABLE_REMOTE_EJS", "").strip().lower() in {
         "1",
@@ -383,25 +458,35 @@ class _TaskLogger:
 
 
 def _run_download_task(task_id: str, req_data: Dict[str, Any]) -> None:
+    ctrl = _get_task_control(task_id) or _create_task_control(task_id)
     url: str = req_data["url"]
-    _set_task(task_id, status="running", progress="0%")
-    _append_log(task_id, "开始处理下载任务...")
 
-    target_dir = _resolve_target_dir(req_data.get("sub_dir"), req_data.get("download_dir"))
-    target_dir.mkdir(parents=True, exist_ok=True)
-    _set_task(task_id, output_dir=str(target_dir))
+    try:
+        _check_control(task_id, ctrl)
+        _set_task(task_id, status="running", progress="0%")
+        _append_log(task_id, "开始处理下载任务...")
 
-    cookiefile, temp_cookie_path, browser_tuple, cookie_status = _resolve_cookie_auth(
-        cookies_text=req_data.get("cookies_text"),
-        cookies_from_browser=req_data.get("cookies_from_browser"),
-    )
-    _append_log(task_id, cookie_status)
+        target_dir = _resolve_target_dir(req_data.get("sub_dir"), req_data.get("download_dir"))
+        target_dir.mkdir(parents=True, exist_ok=True)
+        _set_task(task_id, output_dir=str(target_dir))
+
+        cookiefile, temp_cookie_path, browser_tuple, cookie_status = _resolve_cookie_auth(
+            cookies_text=req_data.get("cookies_text"),
+            cookies_from_browser=req_data.get("cookies_from_browser"),
+        )
+        _append_log(task_id, cookie_status)
+    except DownloadStopped as exc:
+        _append_log(task_id, str(exc))
+        _set_task(task_id, status="stopped", error=None)
+        return
 
     postprocessors: List[Dict[str, Any]] = []
     last_logged_bucket = -1
 
     def _progress_hook(d: Dict[str, Any]) -> None:
         nonlocal last_logged_bucket
+        _check_control(task_id, ctrl)
+
         if d.get("status") == "downloading":
             pct = (d.get("_percent_str") or "").strip()
             speed = (d.get("_speed_str") or "").strip()
@@ -474,15 +559,20 @@ def _run_download_task(task_id: str, req_data: Dict[str, Any]) -> None:
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
+            _check_control(task_id, ctrl)
             filename = ydl.prepare_filename(info)
-        _append_log(task_id, f"下载完成: {filename}")
+        final_path = _resolve_final_filepath(info if isinstance(info, dict) else {}, filename, container)
+        _append_log(task_id, f"下载完成: {final_path}")
         _set_task(
             task_id,
             status="completed",
             progress="100%",
-            title=info.get("title"),
-            filepath=filename,
+            title=info.get("title") if isinstance(info, dict) else None,
+            filepath=final_path,
         )
+    except DownloadStopped as exc:
+        _append_log(task_id, str(exc))
+        _set_task(task_id, status="stopped", error=None)
     except Exception as exc:
         _append_log(task_id, f"任务失败: {exc}")
         _set_task(task_id, status="failed", error=str(exc))
@@ -618,6 +708,7 @@ def create_download(req: DownloadRequest) -> Dict[str, Any]:
         }
         with TASKS_LOCK:
             TASKS[task_id] = task
+        _create_task_control(task_id)
         created_tasks.append(task)
 
         worker = Thread(target=_run_download_task, args=(task_id, req_data), daemon=True)
@@ -628,14 +719,73 @@ def create_download(req: DownloadRequest) -> Dict[str, Any]:
     return {"task": first, "tasks": public_tasks, **first}
 
 
+@app.post("/api/tasks/{task_id}/pause")
+def pause_task(task_id: str) -> Dict[str, Any]:
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        if task.get("status") not in {"queued", "running"}:
+            raise HTTPException(status_code=400, detail="仅排队中或下载中的任务支持暂停")
+        ctrl = TASK_CONTROLS.get(task_id)
+        if ctrl is None:
+            ctrl = {"pause": Event(), "cancel": Event()}
+            TASK_CONTROLS[task_id] = ctrl
+        ctrl["pause"].set()
+        task["status"] = "paused"
+        logs: List[str] = task.setdefault("logs", [])
+        logs.append("已发送暂停指令...")
+        public = _public_task(task)
+    return {"task": public, **public}
+
+
+@app.post("/api/tasks/{task_id}/resume")
+def resume_task(task_id: str) -> Dict[str, Any]:
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        if task.get("status") != "paused":
+            raise HTTPException(status_code=400, detail="仅暂停中的任务支持继续")
+        ctrl = TASK_CONTROLS.get(task_id)
+        if ctrl is not None:
+            ctrl["pause"].clear()
+        task["status"] = "running"
+        logs: List[str] = task.setdefault("logs", [])
+        logs.append("已发送继续指令...")
+        public = _public_task(task)
+    return {"task": public, **public}
+
+
+@app.post("/api/tasks/{task_id}/stop")
+def stop_task(task_id: str) -> Dict[str, Any]:
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        if task.get("status") not in {"queued", "running", "paused"}:
+            raise HTTPException(status_code=400, detail="仅未完成的任务支持停止")
+        ctrl = TASK_CONTROLS.get(task_id)
+        if ctrl is None:
+            ctrl = {"pause": Event(), "cancel": Event()}
+            TASK_CONTROLS[task_id] = ctrl
+        ctrl["cancel"].set()
+        ctrl["pause"].clear()
+        task["status"] = "stopped"
+        logs: List[str] = task.setdefault("logs", [])
+        logs.append("已发送停止指令，正在中断下载...")
+        public = _public_task(task)
+    return {"task": public, **public}
+
+
 @app.post("/api/tasks/{task_id}/retry")
 def retry_task(task_id: str) -> Dict[str, Any]:
     with TASKS_LOCK:
         task = TASKS.get(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
-        if task.get("status") != "failed":
-            raise HTTPException(status_code=400, detail="仅失败的任务支持重试")
+        if task.get("status") not in {"failed", "stopped"}:
+            raise HTTPException(status_code=400, detail="仅失败或已停止的任务支持重试")
         req_data = dict(task.get("_req_data") or {})
         if not req_data.get("url"):
             req_data["url"] = task["url"]
@@ -649,9 +799,56 @@ def retry_task(task_id: str) -> Dict[str, Any]:
             del logs[: len(logs) - 200]
         public = _public_task(task)
 
+    _create_task_control(task_id)
     worker = Thread(target=_run_download_task, args=(task_id, req_data), daemon=True)
     worker.start()
     return {"task": public, **public}
+
+
+@app.post("/api/tasks/{task_id}/open-location")
+def open_task_location(task_id: str) -> Dict[str, Any]:
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        filepath_raw = task.get("filepath")
+        output_dir_raw = task.get("output_dir")
+
+    file_path = Path(filepath_raw).resolve() if filepath_raw else None
+    dir_path = Path(output_dir_raw).resolve() if output_dir_raw else get_download_dir()
+
+    reveal_file = bool(file_path and file_path.exists())
+    target_dir = file_path.parent if reveal_file else dir_path
+    if not target_dir.exists():
+        raise HTTPException(status_code=404, detail=f"目录不存在: {target_dir}")
+
+    try:
+        if sys.platform == "darwin":
+            if reveal_file and file_path is not None:
+                subprocess.Popen(["open", "-R", str(file_path)])
+                mode = "revealed"
+            else:
+                subprocess.Popen(["open", str(target_dir)])
+                mode = "opened_dir"
+        elif os.name == "nt":
+            if reveal_file and file_path is not None:
+                subprocess.Popen(["explorer", "/select,", str(file_path)])
+                mode = "revealed"
+            else:
+                subprocess.Popen(["explorer", str(target_dir)])
+                mode = "opened_dir"
+        else:
+            subprocess.Popen(["xdg-open", str(target_dir)])
+            mode = "opened_dir"
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"打开目录失败: {exc}") from exc
+
+    return {
+        "status": "ok",
+        "mode": mode,
+        "filepath": str(file_path) if reveal_file and file_path else None,
+        "output_dir": str(target_dir),
+    }
 
 
 class SettingsUpdateRequest(BaseModel):

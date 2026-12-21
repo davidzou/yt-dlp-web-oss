@@ -149,6 +149,12 @@
       word-break: break-all;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
+    .btn-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
     .copy-btn {
       padding: 2px 9px;
       font-size: 11px;
@@ -159,6 +165,46 @@
     }
     .copy-btn:hover {
       background: rgba(59, 130, 246, 0.35);
+    }
+    .open-btn {
+      padding: 2px 9px;
+      font-size: 11px;
+      border-radius: 6px;
+      background: rgba(34, 197, 94, 0.18);
+      border: 1px solid rgba(34, 197, 94, 0.45);
+      color: #bbf7d0;
+    }
+    .open-btn:hover {
+      background: rgba(34, 197, 94, 0.32);
+    }
+    button.ctrl-btn {
+      padding: 3px 10px;
+      font-size: 12px;
+      border-radius: 999px;
+    }
+    button.pause-btn {
+      background: rgba(245, 158, 11, 0.2);
+      border: 1px solid rgba(245, 158, 11, 0.5);
+      color: #fde68a;
+    }
+    button.pause-btn:hover {
+      background: rgba(245, 158, 11, 0.34);
+    }
+    button.resume-btn {
+      background: rgba(34, 197, 94, 0.2);
+      border: 1px solid rgba(34, 197, 94, 0.5);
+      color: #bbf7d0;
+    }
+    button.resume-btn:hover {
+      background: rgba(34, 197, 94, 0.34);
+    }
+    button.stop-btn {
+      background: rgba(239, 68, 68, 0.18);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+    button.stop-btn:hover {
+      background: rgba(239, 68, 68, 0.32);
     }
     details.log-details {
       margin-top: 6px;
@@ -294,6 +340,8 @@
     }
     .st-queued { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
     .st-running { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+    .st-paused { background: rgba(245, 158, 11, 0.22); color: #fde68a; }
+    .st-stopped { background: rgba(100, 116, 139, 0.25); color: #cbd5e1; }
     .st-completed { background: rgba(34, 197, 94, 0.2); color: #86efac; }
     .st-failed { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
     .progress-bar {
@@ -313,14 +361,11 @@
       color: var(--muted);
       margin-bottom: 8px;
       word-break: break-all;
-    }
-    .log-toolbar {
       display: flex;
-      justify-content: space-between;
+      flex-wrap: wrap;
       align-items: center;
-      font-size: 12px;
-      color: var(--muted);
-      margin-bottom: 6px;
+      justify-content: space-between;
+      gap: 8px;
     }
     .log-box {
       background: #0b1120;
@@ -486,6 +531,10 @@
   </div>
 
   <script>
+    let tasksCache = [];
+    const expandedLogTasks = new Set();
+    const prevTaskStatus = new Map();
+
     function escapeHtml(str) {
       return String(str ?? "")
         .replace(/&/g, "&amp;")
@@ -508,7 +557,7 @@
 
     async function loadInfo() {
       try {
-        const res = await fetch("/api/info");
+        const res = await fetch("/api/info", { cache: "no-store" });
         const data = await res.json();
         const badges = [];
         badges.push(`<span class="badge ok">yt-dlp ${escapeHtml(data.yt_dlp_version)}</span>`);
@@ -592,6 +641,20 @@
       }
     }
 
+    function mergeTasksIntoCache(newTasks) {
+      if (!Array.isArray(newTasks) || !newTasks.length) return;
+      const indexMap = new Map(tasksCache.map((t, idx) => [t.id, idx]));
+      newTasks.forEach(item => {
+        if (!item || !item.id) return;
+        if (indexMap.has(item.id)) {
+          tasksCache[indexMap.get(item.id)] = item;
+        } else {
+          tasksCache.push(item);
+          indexMap.set(item.id, tasksCache.length - 1);
+        }
+      });
+    }
+
     async function submitDownload() {
       const urls = document.getElementById("urlsInput").value.trim();
       if (!urls) {
@@ -621,11 +684,40 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "提交失败");
+
+        const created = Array.isArray(data.tasks) && data.tasks.length
+          ? data.tasks
+          : (data.task ? [data.task] : []);
+        if (created.length) {
+          mergeTasksIntoCache(created);
+          renderTasks(tasksCache);
+        }
         await refreshTasks();
       } catch (err) {
         alert(err.message);
       } finally {
         btn.disabled = false;
+      }
+    }
+
+    async function controlTask(taskId, action, btn) {
+      if (!taskId) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/${action}`, {
+          method: "POST",
+          cache: "no-store"
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "操作失败");
+        if (data.task) {
+          mergeTasksIntoCache([data.task]);
+          renderTasks(tasksCache);
+        }
+        await refreshTasks();
+      } catch (err) {
+        alert(err.message);
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -636,16 +728,53 @@
       }
       try {
         const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {
-          method: "POST"
+          method: "POST",
+          cache: "no-store"
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "重试失败");
+        prevTaskStatus.delete(taskId);
+        expandedLogTasks.add(taskId);
+        if (data.task) {
+          mergeTasksIntoCache([data.task]);
+          renderTasks(tasksCache);
+        }
         await refreshTasks();
       } catch (err) {
         alert(err.message);
         if (btn) {
           btn.disabled = false;
           btn.textContent = "重试";
+        }
+      }
+    }
+
+    async function openTaskLocation(taskId, btn) {
+      if (!taskId) return;
+      const orig = btn ? btn.textContent : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "打开中...";
+      }
+      try {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/open-location`, {
+          method: "POST",
+          cache: "no-store"
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "打开失败");
+        if (btn) {
+          btn.textContent = data.mode === "revealed" ? "已定位文件" : "已打开目录";
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = orig || "定位文件";
+          }, 1500);
+        }
+      } catch (err) {
+        alert(err.message);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = orig || "定位文件";
         }
       }
     }
@@ -664,8 +793,6 @@
       }
       return items.join("");
     }
-
-    const expandedLogTasks = new Set();
 
     function copyText(text, btn) {
       if (!text) return;
@@ -697,103 +824,137 @@
       document.body.removeChild(ta);
     }
 
-    async function refreshTasks() {
-      try {
-        const res = await fetch("/api/tasks");
-        const data = await res.json();
-        const tasks = (data.tasks || []).slice().reverse();
-        const container = document.getElementById("taskList");
+    function renderTasks(rawTasks) {
+      const tasks = (rawTasks || []).slice().reverse();
+      const container = document.getElementById("taskList");
 
-        if (!tasks.length) {
-          container.innerHTML = `<div class="empty">暂无下载任务</div>`;
-          return;
+      if (!tasks.length) {
+        container.innerHTML = `<div class="empty">暂无下载任务</div>`;
+        return;
+      }
+
+      const scrollSnapshot = {};
+      const openSnapshot = {};
+      container.querySelectorAll("details.log-details[data-task-id]").forEach(detailsEl => {
+        const tid = detailsEl.getAttribute("data-task-id");
+        openSnapshot[tid] = detailsEl.open;
+      });
+      container.querySelectorAll(".log-box[data-task-id]").forEach(el => {
+        const tid = el.getAttribute("data-task-id");
+        scrollSnapshot[tid] = {
+          scrollTop: el.scrollTop,
+          scrollHeight: el.scrollHeight
+        };
+      });
+
+      container.innerHTML = tasks.map(t => {
+        const status = t.status || "queued";
+        const lastStatus = prevTaskStatus.get(t.id);
+        const justCompleted = status === "completed" && lastStatus !== "completed";
+        prevTaskStatus.set(t.id, status);
+
+        const statusMap = {
+          queued: ["排队中", "st-queued"],
+          running: ["下载中", "st-running"],
+          paused: ["已暂停", "st-paused"],
+          stopped: ["已停止", "st-stopped"],
+          completed: ["已完成", "st-completed"],
+          failed: ["失败", "st-failed"]
+        };
+        const [label, pillCls] = statusMap[status] || [status, "st-queued"];
+        const pctNum = parseFloat(String(t.progress || "0").replace("%", "")) || 0;
+        const title = t.title || t.url;
+        const logs = t.logs || [];
+        const outputPath = t.filepath || t.output_dir || "-";
+
+        let isOpen;
+        if (justCompleted) {
+          isOpen = false;
+          expandedLogTasks.delete(t.id);
+        } else if (openSnapshot[t.id] !== undefined) {
+          isOpen = openSnapshot[t.id];
+        } else if (status === "completed") {
+          isOpen = false;
+        } else {
+          isOpen = true;
         }
 
-        // 记录刷新前每个日志框的滚动位置、高度以及折叠状态
-        const scrollSnapshot = {};
-        const openSnapshot = {};
-        container.querySelectorAll("details.log-details[data-task-id]").forEach(detailsEl => {
-          const tid = detailsEl.getAttribute("data-task-id");
-          openSnapshot[tid] = detailsEl.open;
-        });
-        container.querySelectorAll(".log-box[data-task-id]").forEach(el => {
-          const tid = el.getAttribute("data-task-id");
-          scrollSnapshot[tid] = {
-            scrollTop: el.scrollTop,
-            scrollHeight: el.scrollHeight
-          };
-        });
+        const summaryLabel = status === "completed"
+          ? `▶ 查看完成日志（共 ${logs.length} 条）`
+          : `▼ 实时日志（共 ${logs.length} 条，最新置顶）`;
 
-        container.innerHTML = tasks.map(t => {
-          const status = t.status || "queued";
-          const statusMap = {
-            queued: ["排队中", "st-queued"],
-            running: ["下载中", "st-running"],
-            completed: ["已完成", "st-completed"],
-            failed: ["失败", "st-failed"]
-          };
-          const [label, pillCls] = statusMap[status] || [status, "st-queued"];
-          const pctNum = parseFloat(String(t.progress || "0").replace("%", "")) || 0;
-          const title = t.title || t.url;
-          const logs = t.logs || [];
+        const actionButtons = [];
+        if (status === "queued" || status === "running") {
+          actionButtons.push(`<button type="button" class="ctrl-btn pause-btn" onclick="controlTask('${escapeHtml(t.id)}', 'pause', this)">暂停</button>`);
+          actionButtons.push(`<button type="button" class="ctrl-btn stop-btn" onclick="controlTask('${escapeHtml(t.id)}', 'stop', this)">停止</button>`);
+        } else if (status === "paused") {
+          actionButtons.push(`<button type="button" class="ctrl-btn resume-btn" onclick="controlTask('${escapeHtml(t.id)}', 'resume', this)">继续</button>`);
+          actionButtons.push(`<button type="button" class="ctrl-btn stop-btn" onclick="controlTask('${escapeHtml(t.id)}', 'stop', this)">停止</button>`);
+        } else if (status === "failed" || status === "stopped") {
+          actionButtons.push(`<button type="button" class="retry-btn" onclick="retryTask('${escapeHtml(t.id)}', this)">重试</button>`);
+        }
 
-          return `
-            <div class="task-item">
-              <div class="task-head">
-                <div class="task-title">${escapeHtml(title)}</div>
-                <div class="task-head-right">
-                  ${status === "failed" ? `<button class="retry-btn" onclick="retryTask('${escapeHtml(t.id)}', this)">重试</button>` : ""}
-                  <span class="status-pill ${pillCls}">${escapeHtml(label)} · ${escapeHtml(t.progress || "0%")}</span>
-                </div>
+        return `
+          <div class="task-item">
+            <div class="task-head">
+              <div class="task-title">${escapeHtml(title)}</div>
+              <div class="task-head-right">
+                ${actionButtons.join("")}
+                <span class="status-pill ${pillCls}">${escapeHtml(label)} · ${escapeHtml(t.progress || "0%")}</span>
               </div>
-              <div class="progress-bar">
-                <div class="progress-fill" style="width: ${Math.min(100, Math.max(0, pctNum))}%"></div>
-              </div>
-              <div class="task-meta">
-                ID: ${escapeHtml(t.id)} ｜ 规格: ${escapeHtml(t.quality || "best")} ｜ 输出: ${escapeHtml(t.filepath || t.output_dir || "-")}
-              </div>
-              ${status === "completed" ? `
-              <div class="completed-meta">
-                <div>
-                  <span style="color: var(--muted);">下载地址 / 源链接：</span>
-                  <span class="completed-url">${escapeHtml(t.url || "-")}</span>
-                </div>
-                <button type="button" class="copy-btn" onclick="copyText('${escapeHtml(t.url || "")}', this)">复制链接</button>
-              </div>
-              ` : ""}
-              ${(() => {
-                const isCompleted = status === "completed";
-                const prevOpen = openSnapshot[t.id];
-                const isOpen = prevOpen !== undefined ? prevOpen : (!isCompleted && expandedLogTasks.has(t.id) ? true : !isCompleted);
-                const summaryLabel = isCompleted
-                  ? `▶ 查看完成日志（共 ${logs.length} 条）`
-                  : `▼ 实时日志（共 ${logs.length} 条，最新置顶）`;
-                return `
-              <details class="log-details" data-task-id="${escapeHtml(t.id)}" ${isOpen ? "open" : ""} ontoggle="if (this.open) expandedLogTasks.add('${escapeHtml(t.id)}'); else expandedLogTasks.delete('${escapeHtml(t.id)}');">
-                <summary>
-                  <span>${summaryLabel}</span>
-                  <span>创建时间: ${escapeHtml(t.created_at || "-")}</span>
-                </summary>
-                <div class="log-box" data-task-id="${escapeHtml(t.id)}">${renderReversedLogs(logs)}</div>
-              </details>
-                `;
-              })()}
             </div>
-          `;
-        }).join("");
+            <div class="progress-bar">
+              <div class="progress-fill" style="width: ${Math.min(100, Math.max(0, pctNum))}%"></div>
+            </div>
+            <div class="task-meta">
+              <span>ID: ${escapeHtml(t.id)} ｜ 规格: ${escapeHtml(t.quality || "best")} ｜ 输出: ${escapeHtml(outputPath)}</span>
+              ${status === "completed" ? `
+              <span class="btn-group">
+                <button type="button" class="open-btn" onclick="openTaskLocation('${escapeHtml(t.id)}', this)">定位文件</button>
+              </span>
+              ` : ""}
+            </div>
+            ${status === "completed" ? `
+            <div class="completed-meta">
+              <div>
+                <span style="color: var(--muted);">下载地址 / 源链接：</span>
+                <span class="completed-url">${escapeHtml(t.url || "-")}</span>
+              </div>
+              <button type="button" class="copy-btn" onclick="copyText('${escapeHtml(t.url || "")}', this)">复制链接</button>
+            </div>
+            ` : ""}
+            <details class="log-details" data-task-id="${escapeHtml(t.id)}" ${isOpen ? "open" : ""} ontoggle="if (this.open) expandedLogTasks.add('${escapeHtml(t.id)}'); else expandedLogTasks.delete('${escapeHtml(t.id)}');">
+              <summary>
+                <span>${summaryLabel}</span>
+                <span>创建时间: ${escapeHtml(t.created_at || "-")}</span>
+              </summary>
+              <div class="log-box" data-task-id="${escapeHtml(t.id)}">${renderReversedLogs(logs)}</div>
+            </details>
+          </div>
+        `;
+      }).join("");
 
-        // 恢复滚动位置：若用户停在顶部（scrollTop <= 4），保持在顶部看最新日志；若用户往下翻阅了历史日志，按新增高度补偿保持视口稳定
-        container.querySelectorAll(".log-box[data-task-id]").forEach(el => {
-          const tid = el.getAttribute("data-task-id");
-          const prev = scrollSnapshot[tid];
-          if (!prev) return;
-          if (prev.scrollTop <= 4) {
-            el.scrollTop = 0;
-          } else {
-            const delta = el.scrollHeight - prev.scrollHeight;
-            el.scrollTop = prev.scrollTop + Math.max(0, delta);
-          }
-        });
+      container.querySelectorAll(".log-box[data-task-id]").forEach(el => {
+        const tid = el.getAttribute("data-task-id");
+        const prev = scrollSnapshot[tid];
+        if (!prev) return;
+        if (prev.scrollTop <= 4) {
+          el.scrollTop = 0;
+        } else {
+          const delta = el.scrollHeight - prev.scrollHeight;
+          el.scrollTop = prev.scrollTop + Math.max(0, delta);
+        }
+      });
+    }
+
+    async function refreshTasks() {
+      try {
+        const res = await fetch("/api/tasks", { cache: "no-store" });
+        const data = await res.json();
+        if (Array.isArray(data.tasks)) {
+          tasksCache = data.tasks;
+          renderTasks(tasksCache);
+        }
       } catch (e) {
         // 忽略单次轮询网络抖动
       }
@@ -801,7 +962,7 @@
 
     async function openDirModal() {
       try {
-        const res = await fetch("/api/settings");
+        const res = await fetch("/api/settings", { cache: "no-store" });
         const data = await res.json();
         document.getElementById("currentDirText").textContent = data.download_dir || "./downloads";
         document.getElementById("customDirInput").value = data.custom_download_dir || "";
